@@ -9,6 +9,7 @@ env:
   APP_NAME: "SISGENTA"
   PACKAGE_NAME: "id.sch.sdngbu.sisgenta"
   APP_URL: "https://gbudigital.vercel.app"
+  ICON_BG_COLOR: "#FFFFFF"
 
 jobs:
   build:
@@ -29,6 +30,114 @@ jobs:
           mkdir -p app/src/main/java/id/sch/sdngbu/sisgenta
           mkdir -p app/src/main/res/values
           mkdir -p gradle/wrapper
+
+          # 0. Generate Custom Launcher Icon otomatis dari icon.png (jika ada)
+          ICON_ATTRS=""
+          if [ -f "icon.png" ]; then
+            echo "Ditemukan icon.png — membuat semua ukuran ikon Android..."
+            python3 -c "import PIL" 2>/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil)
+
+            cat << 'PYEOF' > make_icons.py
+          import os
+          from PIL import Image, ImageDraw
+
+          RESAMPLE = getattr(Image, "Resampling", Image).LANCZOS
+
+          def hex_to_rgba(h):
+              h = h.strip().lstrip("#")
+              if len(h) == 3:
+                  h = "".join(c * 2 for c in h)
+              return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), 255)
+
+          def fit_image(img, box):
+              ratio = min(box / img.width, box / img.height)
+              nw = max(1, int(round(img.width * ratio)))
+              nh = max(1, int(round(img.height * ratio)))
+              return img.resize((nw, nh), RESAMPLE)
+
+          src = Image.open("icon.png").convert("RGBA")
+          bg_rgba = hex_to_rgba(os.environ.get("ICON_BG_COLOR", "#FFFFFF"))
+          res_dir = "app/src/main/res"
+
+          legacy_sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          for folder, size in legacy_sizes.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+
+              # Ikon kotak standar
+              sq = Image.new("RGBA", (size, size), bg_rgba)
+              logo_sq = fit_image(src, int(size * 0.88))
+              sq.paste(logo_sq, ((size - logo_sq.width) // 2, (size - logo_sq.height) // 2), logo_sq)
+              sq.save(os.path.join(out_dir, "ic_launcher.png"))
+
+              # Ikon bulat
+              base = Image.new("RGBA", (size, size), bg_rgba)
+              logo_rd = fit_image(src, int(size * 0.90))
+              base.paste(logo_rd, ((size - logo_rd.width) // 2, (size - logo_rd.height) // 2), logo_rd)
+              mask_big = Image.new("L", (size * 4, size * 4), 0)
+              ImageDraw.Draw(mask_big).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
+              mask = mask_big.resize((size, size), RESAMPLE)
+              rd = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              rd.paste(base, (0, 0), mask)
+              rd.save(os.path.join(out_dir, "ic_launcher_round.png"))
+
+          # Adaptive icon foreground (rasio 0.66 agar teks/tepi logo aman tidak terpotong)
+          fg_sizes = {
+              "mipmap-mdpi": 108,
+              "mipmap-hdpi": 162,
+              "mipmap-xhdpi": 216,
+              "mipmap-xxhdpi": 324,
+              "mipmap-xxxhdpi": 432,
+          }
+          for folder, size in fg_sizes.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              logo_fg = fit_image(src, int(size * 0.66))
+              canvas.paste(logo_fg, ((size - logo_fg.width) // 2, (size - logo_fg.height) // 2), logo_fg)
+              canvas.save(os.path.join(out_dir, "ic_launcher_foreground.png"))
+
+          print("Pembuatan ikon selesai.")
+          PYEOF
+
+            python3 make_icons.py
+            rm -f make_icons.py
+
+            cat <<EOF > app/src/main/res/values/colors.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">${ICON_BG_COLOR}</color>
+          </resources>
+          EOF
+
+            mkdir -p app/src/main/res/mipmap-anydpi-v26
+            cat <<EOF > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background" />
+              <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+
+            cat <<EOF > app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background" />
+              <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+
+            ICON_ATTRS='android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"'
+          else
+            echo "::warning::File icon.png tidak ditemukan di root repo. Build lanjut memakai ikon Android bawaan."
+          fi
 
           # 1. settings.gradle
           cat <<EOF > settings.gradle
@@ -106,7 +215,7 @@ jobs:
           }
           EOF
 
-          # 5. AndroidManifest.xml (Izin Kamera, GPS, Internet)
+          # 5. AndroidManifest.xml (Izin Kamera, GPS, Internet + Custom Icon)
           cat <<EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -123,6 +232,7 @@ jobs:
               <application
                   android:allowBackup="true"
                   android:label="${APP_NAME}"
+                  ${ICON_ATTRS}
                   android:usesCleartextTraffic="true"
                   android:theme="@style/Theme.AppCompat.Light.NoActionBar">
                   <activity
