@@ -24,8 +24,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK & Gradle
-        uses: android-actions/setup-android@v3
+   
 
       - name: Generate Android Project Structure Automatically
         run: |
