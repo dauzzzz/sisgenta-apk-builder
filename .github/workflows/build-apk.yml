@@ -24,8 +24,6 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-   
-
       - name: Generate Android Project Structure Automatically
         run: |
           mkdir -p app/src/main/java/id/sch/sdngbu/sisgenta
@@ -48,7 +46,7 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "SISGENTA"
+          rootProject.name = "${APP_NAME}"
           include ':app'
           EOF
 
@@ -158,7 +156,6 @@ jobs:
           import android.location.Location
           import android.location.LocationListener
           import android.location.LocationManager
-          import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
@@ -176,6 +173,8 @@ jobs:
               private val PERMISSION_REQ_CODE = 1001
               private var lastLocation: Location? = null
               private var locationManager: LocationManager? = null
+              private var locationListener: LocationListener? = null
+              private var isLocationListening = false
 
               @SuppressLint("SetJavaScriptEnabled", "HardwareIds")
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -196,8 +195,9 @@ jobs:
                   settings.setGeolocationEnabled(true)
                   settings.mediaPlaybackRequiresUserGesture = false
                   settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                  settings.cacheMode = WebSettings.LOAD_NO_CACHE
 
-                  // JavaScript Interface: AndroidBridge
+                  // JavaScript Interface: AndroidBridge (WAJIB dipanggil sebelum loadUrl)
                   webView.addJavascriptInterface(AndroidBridge(this), "AndroidBridge")
 
                   webView.webViewClient = object : WebViewClient() {
@@ -208,7 +208,9 @@ jobs:
 
                   webView.webChromeClient = object : WebChromeClient() {
                       override fun onPermissionRequest(request: PermissionRequest?) {
-                          request?.grant(request.resources)
+                          runOnUiThread {
+                              request?.grant(request.resources)
+                          }
                       }
 
                       override fun onGeolocationPermissionsShowPrompt(
@@ -236,8 +238,31 @@ jobs:
                   }
               }
 
+              override fun onRequestPermissionsResult(
+                  requestCode: Int,
+                  permissions: Array<out String>,
+                  grantResults: IntArray
+              ) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode == PERMISSION_REQ_CODE) {
+                      initLocationListener()
+                  }
+              }
+
               @SuppressLint("MissingPermission")
               private fun initLocationListener() {
+                  if (isLocationListening) return
+
+                  val hasFine = ContextCompat.checkSelfPermission(
+                      this,
+                      Manifest.permission.ACCESS_FINE_LOCATION
+                  ) == PackageManager.PERMISSION_GRANTED
+                  val hasCoarse = ContextCompat.checkSelfPermission(
+                      this,
+                      Manifest.permission.ACCESS_COARSE_LOCATION
+                  ) == PackageManager.PERMISSION_GRANTED
+                  if (!hasFine && !hasCoarse) return
+
                   locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
                   val listener = object : LocationListener {
                       override fun onLocationChanged(location: Location) {
@@ -247,18 +272,36 @@ jobs:
                       override fun onProviderEnabled(provider: String) {}
                       override fun onProviderDisabled(provider: String) {}
                   }
+                  locationListener = listener
+
                   try {
-                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                      val providers = locationManager?.allProviders ?: emptyList()
+                      if (hasFine && providers.contains(LocationManager.GPS_PROVIDER)) {
                           locationManager?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 1f, listener)
-                          locationManager?.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000L, 1f, listener)
-                          lastLocation = locationManager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                              ?: locationManager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
                       }
+                      if (providers.contains(LocationManager.NETWORK_PROVIDER)) {
+                          locationManager?.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000L, 1f, listener)
+                      }
+                      lastLocation = (if (hasFine && providers.contains(LocationManager.GPS_PROVIDER)) {
+                          locationManager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                      } else null) ?: (if (providers.contains(LocationManager.NETWORK_PROVIDER)) {
+                          locationManager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                      } else null)
+                      isLocationListening = true
                   } catch (e: Exception) {
                       e.printStackTrace()
                   }
               }
 
+              override fun onDestroy() {
+                  try {
+                      locationListener?.let { locationManager?.removeUpdates(it) }
+                  } catch (_: Exception) {}
+                  webView.destroy()
+                  super.onDestroy()
+              }
+
+              @Deprecated("Deprecated in Java")
               override fun onBackPressed() {
                   if (webView.canGoBack()) {
                       webView.goBack()
@@ -268,6 +311,11 @@ jobs:
               }
 
               inner class AndroidBridge(private val context: Context) {
+
+                  @JavascriptInterface
+                  fun isAndroidApk(): Boolean {
+                      return true
+                  }
 
                   @SuppressLint("HardwareIds")
                   @JavascriptInterface
